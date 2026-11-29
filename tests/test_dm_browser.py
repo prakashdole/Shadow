@@ -20,10 +20,23 @@ from shadow.dm_worker import fixture_reply, read_status, run_worker, write_contr
 from shadow.storage import open_storage
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
 def _cpu(pid):
-    raw = Path(f"/proc/{pid}/stat").read_text()
-    rest = raw[raw.rfind(")") + 2:].split()
-    return (int(rest[11]) + int(rest[12])) / os.sysconf("SC_CLK_TCK")
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():
+        raw = stat.read_text()
+        rest = raw[raw.rfind(")") + 2:].split()
+        return (int(rest[11]) + int(rest[12])) / os.sysconf("SC_CLK_TCK")
+    # macOS: `ps` prints [[DD-]HH:]MM:SS.ss
+    raw = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    days, _, clock = raw.rpartition("-")
+    seconds = 0.0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds + int(days or 0) * 86400
 
 
 def _pct(values, percent):
@@ -48,7 +61,7 @@ class BrowserQualificationTests(TestCase):
             gate = directory / "gate"
             log = open(directory / "worker.log", "w")
             env = os.environ.copy()
-            env["PYTHONPATH"] = "/workspace"
+            env["PYTHONPATH"] = str(ROOT)
             env["SHADOW_FIXTURE_GATE"] = str(gate)
             command = [
                 sys.executable, "-m", "tools.dm_worker", "run",
