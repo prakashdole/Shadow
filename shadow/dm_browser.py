@@ -324,8 +324,11 @@ class AgentPage:
         self.session.eval(
             "document.querySelectorAll('[contenteditable=\"true\"]').forEach(el => { el.textContent = ''; })")
 
-    def click_send(self):
+    def click_send(self, text):
         self._use_inbox()
+        info = self.session.eval(_ARM) or {}
+        if info.get("text") != text or not info.get("send"):
+            raise DriveError("send_control_lost")
         self.session.click('[data-shadow-target="send"]')
         if self.raise_after_click:
             raise DriveError("interrupted_after_click")

@@ -39,6 +39,7 @@ class MemoryPage:
         self.signed_in = True
         self.clicks = 0
         self.fail_click = None
+        self.lose_send = False
         self.sent = []
         self.drop_wake = False
         self.reads = 0
@@ -123,8 +124,10 @@ class MemoryPage:
         with self.lock:
             self.composer = ""
 
-    def click_send(self):
+    def click_send(self, text=None):
         with self.lock:
+            if self.lose_send or (text is not None and text != getattr(self, "_armed", None)):
+                raise RuntimeError("send_control_lost")
             self.clicks += 1
             if self.fail_click == "before":
                 self.composer = ""
@@ -414,6 +417,28 @@ class WorkerTests(TestCase):
                 self._wait(box, lambda: "got after-confirm" in page.sent)
                 self.assertNotIn("got while-wrong", page.sent)
                 self.assertTrue(all("while-wrong" not in "".join(call) for call in replier.calls))
+            finally:
+                self._stop(stop, page, thread)
+            self.assertNotIn("error", box)
+
+    def test_lost_send_control_does_not_click(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            page = MemoryPage()
+            page.lose_send = True
+            replier = Replier()
+            stop, thread, box = self._start(page, directory, replier)
+            try:
+                self._wait(box, lambda: read_status(directory).get("state") == "listening")
+                time.sleep(0.4)
+                clicks = page.clicks
+                page.inject("in", "arm-missing", key="arm")
+                self._wait(box, lambda: ("got arm-missing", "failed_before_submit") in _outbox(directory))
+                self.assertEqual(page.clicks, clicks)
+                self.assertEqual(page.sent, [])
+                page.lose_send = False
+                self._wait(box, lambda: page.sent.count("got arm-missing") == 1)
+                self.assertEqual(page.clicks, clicks + 1)
             finally:
                 self._stop(stop, page, thread)
             self.assertNotIn("error", box)

@@ -177,12 +177,13 @@ def _reconcile_outbox(storage, page, conversation_id, thread):
             storage.transition(item["id"], "held", evidence="not_in_fresh_view")
 
 
-def _send(storage, page, conversation_id, revision, thread, account, text, routes, stored, expected):
+def _send(storage, page, conversation_id, revision, thread, account, text, routes, stored, expected,
+          *, expected_handle=None):
     composed = page.compose(text)
     if not composed.get("ready"):
         return {"delivery": composed.get("reason") or "not_ready", "sends": 0, "clicks": 0}
     current = page.read()
-    if current.get("thread") != thread or current.get("account") not in ("", account):
+    if current.get("thread") != thread or not _bound(current, account, expected_handle):
         page.clear_composer()
         return {"delivery": "stale", "sends": 0, "clicks": 0}
     fresh, problem = open_turn(align(stored, current["messages"]))
@@ -199,8 +200,15 @@ def _send(storage, page, conversation_id, revision, thread, account, text, route
     evidence = json.dumps({"pre_copies": composed["pre_copies"], "origin": composed["origin"], "thread": thread})
     storage.transition(item, "attempting", evidence=evidence)
     try:
-        page.click_send()
-    except Exception:
+        page.click_send(text)
+    except Exception as exc:
+        if "send_control_lost" in str(exc):
+            storage.transition(item, "failed_before_submit", evidence="send_control_lost")
+            try:
+                page.clear_composer()
+            except Exception:
+                pass
+            return {"delivery": "send_control_lost", "sends": 0, "clicks": 0}
         storage.transition(item, "uncertain", evidence=evidence)
         return {"delivery": "uncertain", "sends": 0, "clicks": 1, "exceptional": True}
     found = page.confirm(text, composed["pre_copies"], composed["origin"])
@@ -366,7 +374,8 @@ def run_worker(page, storage, *, directory, account, thread, reply, reconcile_s=
         retried = cursor["retries"] > 0
         delivery = _send(
             storage, page, conversation_id, cursor["revision"], thread, account, result["reply"],
-            _routes_public(result), cursor["stored"], turn_key(turn))
+            _routes_public(result), cursor["stored"], turn_key(turn),
+            expected_handle=expected_handle)
         confirmed = now()
         if delivery["clicks"]:
             cursor["stored"] = project(again["messages"])
