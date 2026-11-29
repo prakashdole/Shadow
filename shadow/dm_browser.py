@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from shadow.dom import JS_RAW, thread_id_from_url
+from shadow.dom import JS_NAV_HANDLE, JS_RAW, thread_id_from_url
 
 
 AGENT_BROWSER_VERSION = "0.45.0"
@@ -134,6 +134,7 @@ _READ = (
     " arrived: Number(el.getAttribute('data-arrived') || 0)}));"
     " raw.account = (document.body && document.body.getAttribute('data-account')) || '';"
     " raw.username = (document.body && document.body.getAttribute('data-username')) || '';"
+    " try { raw.handle = (" + JS_NAV_HANDLE + ")(); } catch (e) { raw.handle = null; }"
     " raw.online = navigator.onLine;"
     " raw.watch = !!(window.__shadowWake && window.__shadowWake.observer);"
     " raw.seq = window.__shadowWake ? window.__shadowWake.seq : 0;"
@@ -283,12 +284,14 @@ class AgentPage:
             self._use_inbox()
             raw = self.session.eval(_READ, timeout=30) or {}
         except DriveError:
-            return {"account": "", "username": "", "thread": "", "path": "", "signed_in": False,
-                    "online": False, "composer": "", "messages": [], "watch": False, "seq": 0}
+            return {"account": "", "username": "", "handle": "", "thread": "", "path": "",
+                    "signed_in": False, "online": False, "composer": "", "messages": [],
+                    "watch": False, "seq": 0}
         path = raw.get("path") or ""
         return {
             "account": raw.get("account") or "",
             "username": raw.get("username") or "",
+            "handle": raw.get("handle") or "",
             "thread": thread_id_from_url(path) or "",
             "path": path,
             "signed_in": _signed_in(path),

@@ -8,7 +8,7 @@ Type=simple
 WorkingDirectory=%h/.local/share/shadow-release
 EnvironmentFile=%h/.config/shadow/screenshot.env
 Environment=PYTHONUNBUFFERED=1
-ExecStart=%h/.local/share/shadow-release/.venv/bin/python -m tools.dm_worker run --data-dir %h/.local/share/shadow/screenshot-drafts --live --account ${SHADOW_ACCOUNT_ID} --thread ${SHADOW_ALLOW_THREAD}
+ExecStart=%h/.local/share/shadow-release/.venv/bin/python -m tools.dm_worker run --data-dir %h/.local/share/shadow/screenshot-drafts --live --account ${SHADOW_ACCOUNT_ID} --expected-account ${SHADOW_EXPECTED_ACCOUNT} --thread ${SHADOW_ALLOW_THREAD}
 UMask=0077
 Restart=on-failure
 RestartSec=2

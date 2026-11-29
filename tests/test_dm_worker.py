@@ -33,6 +33,7 @@ class MemoryPage:
         self.installed = True
         self.composer = ""
         self.account = "acct-a"
+        self.handle = ""
         self.thread = "101"
         self.online = True
         self.signed_in = True
@@ -86,7 +87,8 @@ class MemoryPage:
         with self.lock:
             self.reads += 1
             return {
-                "account": self.account, "username": "shadow.test", "thread": self.thread,
+                "account": self.account, "username": "shadow.test", "handle": self.handle,
+                "thread": self.thread,
                 "path": f"/direct/t/{self.thread}/", "signed_in": self.signed_in,
                 "online": self.online, "composer": self.composer,
                 "messages": [dict(message) for message in self.messages],
@@ -385,6 +387,37 @@ class WorkerTests(TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(buffer.getvalue())["evidence"], "not_run")
 
+    def test_live_requires_the_signed_in_handle(self):
+        with TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit) as caught:
+                main(["run", "--data-dir", tmp, "--account", "acct-a", "--thread", "101", "--live"])
+        self.assertIn("SHADOW_EXPECTED_ACCOUNT", str(caught.exception))
+
+    def test_signed_in_handle_gates_replies(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            page = MemoryPage()
+            page.handle = "other"
+            replier = Replier()
+            stop, thread, box = self._start(page, directory, replier, expected_handle="owner")
+            try:
+                self._wait(box, lambda: read_status(directory).get("state") == "wrong_account")
+                page.inject("in", "while-wrong", key="wrong-handle")
+                time.sleep(0.5)
+                self.assertEqual(replier.calls, [])
+                self.assertEqual(page.sent, [])
+                page.handle = "owner"
+                page.wake.set()
+                self._wait(box, lambda: read_status(directory).get("state") == "listening")
+                time.sleep(0.4)
+                page.inject("in", "after-confirm", key="after")
+                self._wait(box, lambda: "got after-confirm" in page.sent)
+                self.assertNotIn("got while-wrong", page.sent)
+                self.assertTrue(all("while-wrong" not in "".join(call) for call in replier.calls))
+            finally:
+                self._stop(stop, page, thread)
+            self.assertNotIn("error", box)
+
     def test_listen_flag_rejects_a_scheduled_send(self):
         from tools.screenshot_turn import main as screenshot_main
         with TemporaryDirectory() as tmp:
@@ -392,7 +425,7 @@ class WorkerTests(TestCase):
                 screenshot_main(["--data-dir", tmp, "--listen", "--deliver", "--live",
                                  "--allow-live-model", "--thread", "101"])
 
-    def _start(self, page, directory, replier):
+    def _start(self, page, directory, replier, expected_handle=None):
         stop = {"stop": False}
         box = {}
 
@@ -401,7 +434,8 @@ class WorkerTests(TestCase):
             try:
                 box["result"] = run_worker(
                     page, storage, directory=directory, account="acct-a", thread="101",
-                    reply=replier, reconcile_s=0.25, stop_flag=stop)
+                    reply=replier, reconcile_s=0.25, stop_flag=stop,
+                    expected_handle=expected_handle)
             except Exception as exc:
                 box["error"] = exc
             finally:

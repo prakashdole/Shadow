@@ -178,4 +178,4 @@ python -m tools.dm_worker run --data-dir /tmp/shadow-fixture --account acct-a --
   --fixture http://127.0.0.1:PORT/direct/t/101/ --reply-fixture
 ```
 
-The live command is the same worker with `--live` and the signed-in profile. `python -m tools.screenshot_turn --listen --live --thread THREAD_ID --data-dir ...` starts that same loop.
+The live command is the same worker with `--live`, the signed-in profile, and `SHADOW_EXPECTED_ACCOUNT` (or `--expected-account`). That value is the Instagram handle in the left rail. A missing handle or a different signed-in profile stops the loop with no model call and no send. `python -m tools.screenshot_turn --listen --live --thread THREAD_ID --data-dir ...` starts that same loop and requires the same handle.

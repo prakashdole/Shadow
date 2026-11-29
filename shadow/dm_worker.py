@@ -211,8 +211,17 @@ def _send(storage, page, conversation_id, revision, thread, account, text, route
     return {"delivery": "uncertain", "sends": 0, "clicks": 1, "exceptional": True}
 
 
+def _bound(view, account, expected_handle):
+    """The fixture account marker and, on live Instagram, the signed-in profile handle."""
+    if view.get("account") and view["account"] != account:
+        return False
+    if expected_handle is not None and (view.get("handle") or "") != expected_handle:
+        return False
+    return True
+
+
 def run_worker(page, storage, *, directory, account, thread, reply, reconcile_s=RECONCILE_SECONDS,
-               stop_flag=None, clock=None, max_cycles=None):
+               stop_flag=None, clock=None, max_cycles=None, expected_handle=None):
     """Listen, draft, and send for one thread. `reply` is the only model entry."""
     now = time.time if clock is None else clock
     directory = Path(directory)
@@ -266,7 +275,7 @@ def run_worker(page, storage, *, directory, account, thread, reply, reconcile_s=
             _status(directory, state="login_required", account=account, thread=thread, pid=os.getpid(),
                     model_calls=model_calls)
             continue
-        if view.get("account") and view["account"] != account:
+        if not _bound(view, account, expected_handle):
             _status(directory, state="wrong_account", account=account, thread=thread, pid=os.getpid(),
                     model_calls=model_calls)
             continue
@@ -288,7 +297,8 @@ def run_worker(page, storage, *, directory, account, thread, reply, reconcile_s=
             signal_name = "reconcile"
         _status(directory, state="listening", account=account, thread=thread, pid=os.getpid(),
                 model_calls=model_calls, reconcile_seconds=reconcile_s, last_source=signal_name,
-                account_observed=view.get("account") or "unconfirmed")
+                account_observed=("confirmed" if expected_handle is not None
+                                  else view.get("account") or "unconfirmed"))
         if not cursor["established"]:
             cursor["stored"] = project(view["messages"])
             cursor["established"] = 1
@@ -334,7 +344,7 @@ def run_worker(page, storage, *, directory, account, thread, reply, reconcile_s=
                 remember(_metric(signal_name, arrival, stamp, drafted, None, None, "queued", True))
             continue
         again = page.read()
-        if again.get("thread") != thread or again.get("account") not in ("", account):
+        if again.get("thread") != thread or not _bound(again, account, expected_handle):
             continue
         if again.get("composer"):
             remember(_metric(signal_name, arrival, stamp, drafted, None, None, "owner", False))
@@ -419,7 +429,8 @@ def live_reply(bubbles, bundle):
                     latest=latest, media=media)
 
 
-def listen(directory, account, thread, *, url, profile, headed=True, reply=None, reconcile_s=RECONCILE_SECONDS):
+def listen(directory, account, thread, *, url, profile, headed=True, reply=None,
+           reconcile_s=RECONCILE_SECONDS, expected_handle=None):
     from shadow.dm_browser import AgentPage, AgentSession
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -442,7 +453,8 @@ def listen(directory, account, thread, *, url, profile, headed=True, reply=None,
     previous = signal.signal(signal.SIGTERM, _handle)
     try:
         run_worker(page, storage, directory=directory, account=account, thread=str(thread),
-                   reply=reply or live_reply, reconcile_s=reconcile_s, stop_flag=stop_flag)
+                   reply=reply or live_reply, reconcile_s=reconcile_s, stop_flag=stop_flag,
+                   expected_handle=expected_handle)
     finally:
         signal.signal(signal.SIGTERM, previous)
         page.close()
@@ -476,6 +488,9 @@ def _parser():
         target.add_argument("--fixture")
         target.add_argument("--live", action="store_true")
         target.add_argument("--headed", action=argparse.BooleanOptionalAction, default=True)
+        target.add_argument("--expected-account",
+                            default=os.environ.get("SHADOW_EXPECTED_ACCOUNT", ""),
+                            help="Instagram handle that must be signed in. Required with --live.")
         target.add_argument("--profile", type=Path)
         target.add_argument("--reconcile-seconds", type=float, default=RECONCILE_SECONDS)
         target.add_argument("--reply-fixture", action="store_true",
@@ -497,14 +512,18 @@ def _run_args(args):
         raise SystemExit("thread must be the numeric id from the Instagram URL")
     if bool(args.fixture) == bool(args.live):
         raise SystemExit("pass either --fixture URL or --live")
+    expected = (args.expected_account or "").strip()
     if args.fixture:
         profile = args.profile or (args.data_dir / "fixture-profile")
         url = args.fixture
+        expected = ""
     else:
+        if not expected or any(char.isspace() for char in expected) or len(expected) > 30:
+            raise SystemExit("live listening requires SHADOW_EXPECTED_ACCOUNT or --expected-account")
         from shadow.chromium import profile_path
         profile = args.profile or profile_path()
         url = f"https://www.instagram.com/direct/t/{args.thread}/"
-    return profile, url
+    return profile, url, expected or None
 
 
 def main(argv=None):
@@ -555,7 +574,7 @@ def main(argv=None):
             except OSError:
                 pass
         return 0
-    profile, url = _run_args(args)
+    profile, url, expected_handle = _run_args(args)
     if args.command == "supervise":
         command = [sys.executable, "-m", "tools.dm_worker", "run",
                    "--data-dir", str(directory), "--account", args.account, "--thread", args.thread,
@@ -568,6 +587,8 @@ def main(argv=None):
             command.append("--no-headed")
         if args.profile:
             command.extend(["--profile", str(args.profile)])
+        if expected_handle:
+            command.extend(["--expected-account", expected_handle])
         if args.reply_fixture:
             command.append("--reply-fixture")
         supervise(command, directory)
@@ -576,17 +597,23 @@ def main(argv=None):
         raise SystemExit("--reply-fixture is only for the local fixture")
     return listen(directory, args.account, args.thread, url=url, profile=profile, headed=args.headed,
                   reply=fixture_reply if args.reply_fixture else None,
-                  reconcile_s=args.reconcile_seconds)
+                  reconcile_s=args.reconcile_seconds, expected_handle=expected_handle)
 
 
 def listen_cli(args):
     """Entry used by `python -m tools.screenshot_turn --listen`."""
     profile = args.profile
+    expected = ""
     if args.fixture:
         url = args.fixture
         profile = profile or (args.data_dir / "fixture-profile")
     else:
+        expected = (getattr(args, "expected_account", None)
+                    or os.environ.get("SHADOW_EXPECTED_ACCOUNT", "")).strip()
+        if not expected or any(char.isspace() for char in expected) or len(expected) > 30:
+            raise SystemExit("live listening requires SHADOW_EXPECTED_ACCOUNT or --expected-account")
         from shadow.chromium import profile_path
         url = f"https://www.instagram.com/direct/t/{args.thread}/"
         profile = profile or profile_path()
-    return listen(args.data_dir, args.account, args.thread, url=url, profile=profile, headed=True)
+    return listen(args.data_dir, args.account, args.thread, url=url, profile=profile, headed=True,
+                  expected_handle=expected or None)
