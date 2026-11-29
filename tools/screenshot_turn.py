@@ -231,7 +231,23 @@ def main(argv=None):
     parser.add_argument("--profile", type=Path)
     parser.add_argument("--observe", choices=("screenshot", "playwright", "agent-browser", "agent-nav"),
                         help="Opt-in navigation evidence. Omit to keep the screenshot act() path.")
+    parser.add_argument("--listen", action="store_true",
+                        help="Keep one agent-browser session open and answer only --thread.")
     args = parser.parse_args(argv)
+    if args.listen:
+        if args.deliver or args.send or args.send_text is not None or args.measure:
+            parser.error("--listen does not run a scheduled check or a one-shot send.")
+        if not args.thread or not re.fullmatch(r"[0-9]+", args.thread):
+            parser.error("--listen requires one exact numeric --thread.")
+        if bool(args.fixture) == bool(args.live):
+            parser.error("--listen needs either --fixture or --live.")
+        os.umask(0o077)
+        directory = args.data_dir.expanduser().resolve()
+        if directory == data_dir().resolve():
+            parser.exit(2, "Refusing the observer database. Pass a separate --data-dir.\n")
+        from shadow.dm_worker import listen_cli
+        args.data_dir = directory
+        raise SystemExit(listen_cli(args))
     if args.fixture and args.live:
         parser.error("Choose either --fixture or --live.")
     if args.allow_live_model and not args.live:

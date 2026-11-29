@@ -149,3 +149,33 @@ sqlite3 "$HOME/.local/share/shadow/screenshot-drafts/shadow.sqlite3" \
 Stop the timer before changing the profile or the release link. Qualification runs use `--allow-thread THREAD_ID` so other open chats are not transcribed or sent. The installed service does not pass `--allow-thread`.
 
 SQLite and the browser profile live outside the release directory. The service uses a private umask and writes only results and identifiers to its journal. Omit `--show-draft` from scheduled work. Draft content stays in SQLite.
+
+## Listen
+
+The listener answers one numeric thread outside the daytime timer. It is a different process from `shadow-drafts.timer`. Disable that timer before starting the listener. They share one database lock, and they must not each reply to the same incoming turn.
+
+The Mac runs a temporary qualification. The server is the process that stays up. Stop the Mac worker and close its Chromium session before a server send. `deploy/shadow-listen.service` is the server unit. It is not enabled by installing the file. On the server, `REPLY_LAB_KIRO_BASE_URL` has to be that machine's own loopback gateway. A Kiro address of `127.0.0.1` on the Mac is not the server.
+
+Status, pause, resume, and stop use a control file and do not take the database lock:
+
+```sh
+python -m tools.dm_worker status --data-dir "$HOME/.local/share/shadow/screenshot-drafts"
+python -m tools.dm_worker pause --data-dir "$HOME/.local/share/shadow/screenshot-drafts"
+python -m tools.dm_worker resume --data-dir "$HOME/.local/share/shadow/screenshot-drafts"
+python -m tools.dm_worker stop --data-dir "$HOME/.local/share/shadow/screenshot-drafts"
+```
+
+`pause` survives a process restart. `stop` does not come back until the stop file is cleared. `run` holds the storage lock, so a second sender exits. Check both model routes before relying on a send. A missing key or an unconfirmed model id exits non-zero:
+
+```sh
+python -m tools.dm_worker routes
+```
+
+A local fixture proves the listener and the single send. It does not prove Instagram:
+
+```sh
+python -m tools.dm_worker run --data-dir /tmp/shadow-fixture --account acct-a --thread 101 \
+  --fixture http://127.0.0.1:PORT/direct/t/101/ --reply-fixture
+```
+
+The live command is the same worker with `--live` and the signed-in profile. `python -m tools.screenshot_turn --listen --live --thread THREAD_ID --data-dir ...` starts that same loop.
