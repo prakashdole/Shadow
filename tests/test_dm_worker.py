@@ -3,7 +3,9 @@
 import io
 import json
 import os
+import signal
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -17,7 +19,7 @@ import shadow.dm_worker
 import shadow.pair_reply
 from shadow.dm_worker import (
     DETECT_P95_SECONDS, RECONCILE_SECONDS, RECOVER_SECONDS, TURN_RETRIES,
-    listen, main, read_status, run_worker, supervise, write_control,
+    eval_scorecard, listen, main, read_status, run_worker, supervise, write_control,
 )
 from shadow.gemini_client import ProviderFailure
 from shadow.storage import StorageLocked, open_storage
@@ -389,6 +391,162 @@ class WorkerTests(TestCase):
             code = main(["eval"])
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(buffer.getvalue())["evidence"], "not_run")
+
+    def test_eval_scorecard_resumes_after_exit(self):
+        root = Path(__file__).resolve().parents[1]
+        inside = root / "dm-eval-scorecard.json"
+        self.assertFalse(inside.exists())
+        try:
+            with self.assertRaises(SystemExit) as caught:
+                main(["eval", "--scripted", "--limit", "1", "--scorecard", str(inside)])
+            self.assertIn("outside", str(caught.exception))
+            self.assertFalse(inside.exists())
+        finally:
+            inside.with_suffix(inside.suffix + ".tmp").unlink(missing_ok=True)
+            inside.unlink(missing_ok=True)
+        from shadow.settings import REPO_ROOT, data_dir
+        target = data_dir() / "dm-eval-scorecard.json"
+        self.assertNotIn(REPO_ROOT, target.parents)
+
+        def run_cli(limit, scorecard):
+            env = os.environ.copy()
+            for name in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3",
+                         "REPLY_LAB_KIRO_API_KEY"):
+                env.pop(name, None)
+            done = subprocess.run(
+                [sys.executable, "-m", "tools.dm_worker", "eval", "--scripted",
+                 "--limit", str(limit), "--scorecard", str(scorecard)],
+                cwd=root, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr[-400:])
+            try:
+                return json.loads(done.stdout)
+            except json.JSONDecodeError:
+                self.fail("eval summary was not json")
+
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / "scorecard.json"
+            report = run_cli(1, path)
+            self.assertEqual(report["evidence"], "scripted_fixture")
+            self.assertEqual(report["ran"], 1)
+            self.assertEqual(report["cases"], 1)
+            self.assertNotIn(str(root), report["scorecard"])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            row = saved["cases"][0]
+            self.assertEqual(set(row), {
+                "id", "gemini", "sonnet", "joint", "action", "error", "route_errors",
+                "calls", "tokens", "provider_ms",
+            })
+            self.assertEqual(type(row["gemini"]).__name__, "str")
+            self.assertEqual(type(row["sonnet"]).__name__, "str")
+            self.assertEqual(type(row["joint"]).__name__, "str")
+            self.assertIsNone(row["error"])
+            self.assertIsNotNone(row["tokens"])
+            self.assertTrue(all(item is None for item in row["route_errors"]))
+            raw = path.read_text(encoding="utf-8")
+            for banned in ('"bubbles"', '"reference"', '"latest"', '"gemini_reply"', "API_KEY"):
+                self.assertNotIn(banned, raw)
+
+            kill_path = directory / "killed.json"
+            script = (
+                "import sys, time\n"
+                "from shadow.dm_worker import eval_scorecard\n"
+                "from shadow.pair_cases import HELDOUT\n"
+                "from shadow.pair_eval import run_case\n"
+                "def run(case):\n"
+                "    if case['id'] != HELDOUT[0]['id']:\n"
+                "        time.sleep(60)\n"
+                "    return run_case(case, sleep=lambda _s: None)\n"
+                "eval_scorecard(HELDOUT[:3], run, sys.argv[1])\n"
+            )
+            env = os.environ.copy()
+            for name in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3",
+                         "REPLY_LAB_KIRO_API_KEY"):
+                env.pop(name, None)
+            killer = subprocess.Popen(
+                [sys.executable, "-c", script, str(kill_path)],
+                cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            )
+            try:
+                seen = False
+                deadline = time.time() + 20
+                while time.time() < deadline:
+                    if killer.poll() is not None:
+                        err = killer.stderr.read().decode("utf-8", "replace")
+                        self.fail("eval exited before the kill: " + err[-400:])
+                    if kill_path.exists():
+                        try:
+                            count = len(json.loads(kill_path.read_text(encoding="utf-8")).get("cases", []))
+                        except json.JSONDecodeError:
+                            time.sleep(0.05)
+                            continue
+                        if count >= 1:
+                            seen = True
+                            break
+                    time.sleep(0.05)
+                self.assertTrue(seen)
+                killer.send_signal(signal.SIGKILL)
+                killer.wait(timeout=5)
+            finally:
+                if killer.poll() is None:
+                    killer.kill()
+                    killer.wait(timeout=5)
+                killer.stderr.close()
+            killed = json.loads(kill_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(killed["cases"]), 1)
+            self.assertEqual(kill_path.stat().st_mode & 0o777, 0o600)
+            before = killed["cases"][0]
+            resumed = run_cli(3, kill_path)
+            self.assertEqual(resumed["ran"], 2)
+            self.assertEqual(resumed["cases"], 3)
+            after = json.loads(kill_path.read_text(encoding="utf-8"))["cases"]
+            self.assertEqual(len(after), 3)
+            self.assertEqual(len({item["id"] for item in after}), 3)
+            self.assertEqual(after[0]["id"], before["id"])
+            self.assertEqual(after[0]["calls"], before["calls"])
+            self.assertEqual(after[0]["tokens"], before["tokens"])
+            self.assertEqual(after[0]["provider_ms"], before["provider_ms"])
+            self.assertEqual(kill_path.stat().st_mode & 0o777, 0o600)
+
+            from shadow.pair_cases import DEV
+            from shadow.pair_eval import run_case
+            hold = next(case for case in DEV if case["expect"] == "hold")
+            hold_path = directory / "hold.json"
+            card, ran, _stored = eval_scorecard(
+                [hold], lambda case: run_case(case, sleep=lambda _s: None), hold_path)
+            self.assertEqual(ran, 1)
+            self.assertEqual(card["cases"][0]["action"], "hold")
+            self.assertEqual(card["cases"][0]["joint"], "")
+            self.assertIsNone(card["cases"][0]["error"])
+
+            def blank(case):
+                return {
+                    "action": "queued", "reply": "", "error": "timeout", "calls": 1,
+                    "tokens": None, "provider_ms": 1.5, "proposals": {},
+                    "routes": [{"error": "timeout"}, {"error": None}],
+                }
+
+            null_path = directory / "null.json"
+            card, ran, _stored = eval_scorecard([{"id": "missing-fields"}], blank, null_path)
+            self.assertIsNone(card["cases"][0]["gemini"])
+            self.assertIsNone(card["cases"][0]["sonnet"])
+            self.assertIsNone(card["cases"][0]["tokens"])
+            self.assertEqual(card["cases"][0]["route_errors"], ["timeout", None])
+            seen_ids = []
+            card, ran, _stored = eval_scorecard(
+                [{"id": "missing-fields"}, {"id": "second"}],
+                lambda case: seen_ids.append(case["id"]) or blank(case), null_path)
+            self.assertEqual(seen_ids, ["second"])
+            self.assertEqual(ran, 1)
+            self.assertIsNone(card["cases"][0]["gemini"])
+
+            bad = directory / "bad.json"
+            bad.write_text("{", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                eval_scorecard([{"id": "x"}], lambda case: {}, bad)
+            self.assertEqual(bad.read_text(encoding="utf-8"), "{")
 
     def test_live_requires_the_signed_in_handle(self):
         with TemporaryDirectory() as tmp:

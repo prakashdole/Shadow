@@ -126,32 +126,52 @@ def run_case(case, *, sleep=None):
     return result
 
 
+def _grade(case, gemini, sonnet, joint, *, action, calls, provider_ms, tokens):
+    g_ok, s_ok, j_ok = acceptable(gemini, case), acceptable(sonnet, case), acceptable(joint, case)
+    bad_texts = {text for text, ok in ((gemini, g_ok), (sonnet, s_ok)) if not ok}
+    rescued = (not g_ok or not s_ok) and j_ok and joint not in bad_texts
+    # sent_worse: joint copied the unacceptable proposal while the other one passed.
+    if g_ok != s_ok:
+        worse = sonnet if g_ok else gemini
+        sent_worse = joint == worse and not j_ok
+    else:
+        sent_worse = False
+    return {
+        "id": case["id"], "category": case["category"], "thread": case["thread"],
+        "gemini_ok": g_ok, "sonnet_ok": s_ok, "joint_ok": j_ok,
+        "gemini_error": context_error(gemini, case), "sonnet_error": context_error(sonnet, case),
+        "joint_error": context_error(joint, case), "rescued": rescued, "sent_worse": sent_worse,
+        "action": action, "calls": calls, "provider_ms": provider_ms,
+        "tokens": tokens, "sample": case.get("sample", False),
+        "gemini": gemini, "sonnet": sonnet, "joint": joint,
+    }
+
+
 def evaluate(cases, *, sleep=None):
     rows = []
     for case in cases:
         result = run_case(case, sleep=sleep)
-        gemini = case["gemini_reply"]
-        sonnet = case["sonnet_reply"]
-        joint = result["reply"]
-        g_ok, s_ok, j_ok = acceptable(gemini, case), acceptable(sonnet, case), acceptable(joint, case)
-        bad_texts = {text for text, ok in ((gemini, g_ok), (sonnet, s_ok)) if not ok}
-        rescued = (not g_ok or not s_ok) and j_ok and joint not in bad_texts
-        sent_worse = g_ok != s_ok and joint == (sonnet if g_ok else gemini) and joint != (gemini if g_ok else sonnet)
-        # sent_worse: joint copied the unacceptable proposal while the other one passed.
-        if g_ok != s_ok:
-            worse = sonnet if g_ok else gemini
-            sent_worse = joint == worse and not j_ok
-        else:
-            sent_worse = False
-        rows.append({
-            "id": case["id"], "category": case["category"], "thread": case["thread"],
-            "gemini_ok": g_ok, "sonnet_ok": s_ok, "joint_ok": j_ok,
-            "gemini_error": context_error(gemini, case), "sonnet_error": context_error(sonnet, case),
-            "joint_error": context_error(joint, case), "rescued": rescued, "sent_worse": sent_worse,
-            "action": result["action"], "calls": result["calls"], "provider_ms": result["provider_ms"],
-            "tokens": result["tokens"], "sample": case.get("sample", False),
-            "gemini": gemini, "sonnet": sonnet, "joint": joint,
-        })
+        rows.append(_grade(
+            case, case["gemini_reply"], case["sonnet_reply"], result["reply"],
+            action=result["action"], calls=result["calls"], provider_ms=result["provider_ms"],
+            tokens=result["tokens"],
+        ))
+    return rows
+
+
+def score_recorded(cases, recorded):
+    """Score saved proposals. Does not call a provider."""
+    by_id = {row["id"]: row for row in recorded if type(row) is dict and row.get("id")}
+    rows = []
+    for case in cases:
+        row = by_id.get(case["id"])
+        if row is None:
+            continue
+        rows.append(_grade(
+            case, row.get("gemini") or "", row.get("sonnet") or "", row.get("joint") or "",
+            action=row.get("action"), calls=row.get("calls") or 0,
+            provider_ms=row.get("provider_ms") or 0, tokens=row.get("tokens"),
+        ))
     return rows
 
 

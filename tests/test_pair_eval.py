@@ -4,7 +4,7 @@ import json
 from unittest import TestCase
 
 from shadow.pair_cases import DEV, HELDOUT, threads_of
-from shadow.pair_eval import assert_split, blind_sample, evaluate, summarize
+from shadow.pair_eval import assert_split, blind_sample, evaluate, score_recorded, summarize
 
 
 def _expected_calls(case):
@@ -49,6 +49,26 @@ class PairEvalTests(TestCase):
         for banned in ("gemini", "sonnet", "claude", "kiro"):
             self.assertNotIn(banned, blob)
         self.assertTrue(all(item["owner_preference"] == "unverified" for item in sample))
+
+    def test_recorded_score_uses_the_saved_proposals(self):
+        case = {
+            "id": "x", "category": "roast", "thread": "x", "sample": False,
+            "forbid": ["dinner"], "expect": "reply", "address": ["lame"],
+        }
+        rescued = score_recorded([case], [{
+            "id": "x", "gemini": "dinner later", "sonnet": "that was lame",
+            "joint": "that was lame", "action": "reply", "calls": 3,
+            "provider_ms": 10, "tokens": 4,
+        }])
+        worse = score_recorded([case], [{
+            "id": "x", "gemini": "dinner later", "sonnet": "that was lame",
+            "joint": "dinner later", "action": "reply", "calls": 3,
+            "provider_ms": 10, "tokens": 4,
+        }])
+        self.assertTrue(rescued[0]["rescued"])
+        self.assertFalse(rescued[0]["sent_worse"])
+        self.assertTrue(worse[0]["sent_worse"])
+        self.assertFalse(worse[0]["rescued"])
 
     def test_historical_reply_is_not_model_input(self):
         roast = next(case for case in HELDOUT if case["id"] == "h-roast-1")

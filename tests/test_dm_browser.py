@@ -67,7 +67,7 @@ class BrowserQualificationTests(TestCase):
                 sys.executable, "-m", "tools.dm_worker", "run",
                 "--data-dir", str(directory), "--account", "acct-a", "--thread", "101",
                 "--fixture", url, "--reply-fixture", "--reconcile-seconds", "2",
-                "--profile", str(profile),
+                "--no-headed", "--profile", str(profile),
             ]
             proc = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
@@ -127,7 +127,7 @@ class BrowserQualificationTests(TestCase):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)
             profile = directory / "profile"
-            session = AgentSession("shadow-dm-reload", profile, headed=True)
+            session = AgentSession("shadow-dm-reload", profile, headed=False)
             page = AgentPage(session, url, "101")
             stop = {"stop": False}
             box = {}
@@ -291,7 +291,8 @@ class BrowserQualificationTests(TestCase):
         self._status(directory, "paused")
         pid = read_status(directory)["pid"]
         prefix = [
-            _agent_bin(), "--session", f"shadow-dm-{pid}", "--profile", str(profile), "--headed",
+            _agent_bin(), "--session", f"shadow-dm-{pid}", "--profile", str(profile),
+            "--headed", "false",
             "--args", ",".join(default_launch_args()),
         ]
         subprocess.run([*prefix, "tab", "new", "--label", "cover", "about:blank"],

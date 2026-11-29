@@ -47,7 +47,7 @@ def default_launch_args():
 
 
 class AgentSession:
-    def __init__(self, session, profile, *, headed=True, launch_args=None, executable=None):
+    def __init__(self, session, profile, *, headed=False, launch_args=None, executable=None):
         self.session = session
         self.profile = str(Path(profile))
         self.headed = headed
@@ -56,9 +56,8 @@ class AgentSession:
         self.bin = _agent_bin()
 
     def prefix(self):
-        command = [self.bin, "--session", self.session, "--profile", self.profile]
-        if self.headed:
-            command.append("--headed")
+        command = [self.bin, "--session", self.session, "--profile", self.profile,
+                   "--headed", "true" if self.headed else "false"]
         if self.executable:
             command.extend(["--executable-path", self.executable])
         if self.launch_args:

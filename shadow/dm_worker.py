@@ -58,6 +58,54 @@ def write_json(path, payload):
     temporary.replace(path)
 
 
+class EvalBudget(Exception):
+    """The live eval hit its provider-call cap before this case finished."""
+
+
+def eval_scorecard(cases, run_case, path):
+    """Append each finished case. A later run skips ids already in the file."""
+    # ponytail: one writer; a lock if two evals share this file.
+    from shadow.operations import private_destination
+
+    path = private_destination(path, must_be_new=False)
+    if path.exists():
+        try:
+            card = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            raise SystemExit("scorecard is unreadable; refusing to overwrite it")
+        if type(card) is not dict or type(card.get("cases")) is not list:
+            raise SystemExit("scorecard is unreadable; refusing to overwrite it")
+    else:
+        card = {"cases": []}
+    done = {row.get("id") for row in card["cases"] if type(row) is dict}
+    ran = 0
+    for case in cases:
+        if case["id"] in done:
+            continue
+        try:
+            result = run_case(case)
+        except EvalBudget:
+            return card, ran, path
+        proposals = result.get("proposals") or {}
+        routes = result.get("routes") or []
+        card["cases"].append({
+            "id": case["id"],
+            "gemini": proposals["a"] if "a" in proposals else None,
+            "sonnet": proposals["b"] if "b" in proposals else None,
+            "joint": result.get("reply"),
+            "action": result.get("action"),
+            "error": result.get("error"),
+            "route_errors": [item.get("error") if type(item) is dict else None for item in routes],
+            "calls": result.get("calls"),
+            "tokens": result.get("tokens"),
+            "provider_ms": result.get("provider_ms"),
+        })
+        write_json(path, card)
+        done.add(case["id"])
+        ran += 1
+    return card, ran, path
+
+
 def read_control(directory):
     data = read_json(control_path(directory), {"pause": False, "stop": False})
     return {"pause": bool(data.get("pause")), "stop": bool(data.get("stop"))}
@@ -438,7 +486,7 @@ def live_reply(bubbles, bundle):
                     latest=latest, media=media)
 
 
-def listen(directory, account, thread, *, url, profile, headed=True, reply=None,
+def listen(directory, account, thread, *, url, profile, headed=False, reply=None,
            reconcile_s=RECONCILE_SECONDS, expected_handle=None):
     from shadow.dm_browser import AgentPage, AgentSession
     directory = Path(directory)
@@ -496,7 +544,7 @@ def _parser():
         target.add_argument("--thread", required=True)
         target.add_argument("--fixture")
         target.add_argument("--live", action="store_true")
-        target.add_argument("--headed", action=argparse.BooleanOptionalAction, default=True)
+        target.add_argument("--headed", action=argparse.BooleanOptionalAction, default=False)
         target.add_argument("--expected-account",
                             default=os.environ.get("SHADOW_EXPECTED_ACCOUNT", ""),
                             help="Instagram handle that must be signed in. Required with --live.")
@@ -512,7 +560,11 @@ def _parser():
         item = sub.add_parser(name)
         item.add_argument("--data-dir", type=Path, required=True)
     sub.add_parser("routes")
-    sub.add_parser("eval")
+    item = sub.add_parser("eval")
+    item.add_argument("--scorecard", type=Path)
+    item.add_argument("--scripted", action="store_true")
+    item.add_argument("--limit", type=int)
+    item.add_argument("--budget", type=int, help="Maximum provider calls for a live eval.")
     return parser
 
 
@@ -544,24 +596,61 @@ def main(argv=None):
         print(json.dumps({"routes": report, "missing": missing}))
         return 0 if report and not missing else 2
     if args.command == "eval":
-        if not os.environ.get("GEMINI_API_KEY") or not os.environ.get("REPLY_LAB_KIRO_API_KEY"):
+        if not args.scripted and (
+                not os.environ.get("GEMINI_API_KEY") or not os.environ.get("REPLY_LAB_KIRO_API_KEY")):
             print(json.dumps({
                 "evidence": "not_run",
                 "reason": "missing GEMINI_API_KEY or REPLY_LAB_KIRO_API_KEY",
                 "owner_preference": "unverified",
             }))
             return 2
+        if not args.scripted and (args.budget is None or args.budget < 1):
+            raise SystemExit("set --budget to the maximum provider calls")
         from shadow.pair_cases import HELDOUT
-        from shadow.pair_eval import evaluate, summarize
-        rows = []
-        for case in HELDOUT:
-            result = exchange(
-                case["bubbles"], gemini_transport(), kiro_transport(),
-                latest=case["latest"], media=case.get("media"))
-            rows.append({**case, "joint": result["reply"], "provider_ms": result["provider_ms"],
-                         "calls": result["calls"], "tokens": result["tokens"]})
-        print(json.dumps({"evidence": "live_models", "cases": len(rows),
-                          "note": "score these with the frozen rubric before treating them as a decision"}))
+        from shadow.settings import SettingsError, data_dir
+        try:
+            path = args.scorecard if args.scorecard else data_dir() / "dm-eval-scorecard.json"
+        except SettingsError as exc:
+            raise SystemExit(str(exc))
+        cases = HELDOUT if args.limit is None else HELDOUT[:max(0, args.limit)]
+        if args.scripted:
+            from shadow.pair_eval import run_case
+
+            def run(case):
+                return run_case(case, sleep=lambda _s: None)
+
+            evidence = "scripted_fixture"
+        else:
+            spent = {"n": 0}
+
+            def metered(transport):
+                def inner(system, user):
+                    if spent["n"] >= args.budget:
+                        raise EvalBudget()
+                    spent["n"] += 1
+                    return transport(system, user)
+                return inner
+
+            gemini, sonnet = metered(gemini_transport()), metered(kiro_transport())
+
+            def run(case):
+                return exchange(
+                    case["bubbles"], gemini, sonnet, latest=case["latest"], media=case.get("media"))
+
+            evidence = "live_models"
+        try:
+            card, ran, stored = eval_scorecard(cases, run, path)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+        summary = {
+            "evidence": evidence, "cases": len(card["cases"]), "ran": ran,
+            "scorecard": str(stored),
+            "note": "score these with the frozen rubric before treating them as a decision",
+        }
+        if evidence == "live_models":
+            summary["provider_calls"] = spent["n"]
+            summary["budget"] = args.budget
+        print(json.dumps(summary))
         return 0
     directory = args.data_dir.expanduser().resolve()
     if args.command == "status":
@@ -624,5 +713,5 @@ def listen_cli(args):
         from shadow.chromium import profile_path
         url = f"https://www.instagram.com/direct/t/{args.thread}/"
         profile = profile or profile_path()
-    return listen(args.data_dir, args.account, args.thread, url=url, profile=profile, headed=True,
+    return listen(args.data_dir, args.account, args.thread, url=url, profile=profile, headed=False,
                   expected_handle=expected or None)
