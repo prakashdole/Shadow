@@ -376,6 +376,14 @@ class WorkerTests(TestCase):
                 main(["run", "--data-dir", tmp, "--account", "acct-a", "--thread", "101",
                       "--live", "--reply-fixture"])
 
+    def test_non_numeric_thread_exits_before_the_browser(self):
+        with TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "absent"
+            with self.assertRaises(SystemExit) as caught:
+                listen(missing, "acct-a", " ", url="http://127.0.0.1/", profile=missing / "profile")
+            self.assertIn("numeric", str(caught.exception))
+            self.assertFalse(missing.exists())
+
     def test_route_and_eval_commands_report_missing_credentials(self):
         if any(os.environ.get(name) for name in (
                 "GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "REPLY_LAB_KIRO_API_KEY")):

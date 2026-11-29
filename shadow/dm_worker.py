@@ -488,6 +488,9 @@ def live_reply(bubbles, bundle):
 
 def listen(directory, account, thread, *, url, profile, headed=False, reply=None,
            reconcile_s=RECONCILE_SECONDS, expected_handle=None):
+    thread = str(thread).strip()
+    if not thread.isdigit():
+        raise SystemExit("a numeric thread id is required")
     from shadow.dm_browser import AgentPage, AgentSession
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
