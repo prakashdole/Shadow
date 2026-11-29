@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from unittest.mock import MagicMock, patch
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -383,6 +384,28 @@ class WorkerTests(TestCase):
                 listen(missing, "acct-a", " ", url="http://127.0.0.1/", profile=missing / "profile")
             self.assertIn("numeric", str(caught.exception))
             self.assertFalse(missing.exists())
+
+    def test_startup_failures_use_distinct_exit_codes(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            with open_storage(directory) as storage:
+                storage.set_runtime(account_id="other", mode="observe", autonomy_scope="thread")
+            with patch("shadow.dm_browser.AgentSession", return_value=MagicMock()), \
+                    patch("shadow.dm_browser.AgentPage", return_value=MagicMock()):
+                code = listen(directory, "acct-a", "101", url="http://127.0.0.1/direct/t/101/",
+                              profile=directory / "profile")
+            self.assertEqual(code, 3)
+            self.assertEqual(read_status(directory)["state"], "wrong_account")
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            page = MagicMock()
+            page.open_thread.side_effect = OSError("down")
+            with patch("shadow.dm_browser.AgentSession", return_value=MagicMock()), \
+                    patch("shadow.dm_browser.AgentPage", return_value=page):
+                code = listen(directory, "acct-a", "101", url="http://127.0.0.1/direct/t/101/",
+                              profile=directory / "profile")
+            self.assertEqual(code, 1)
+            self.assertEqual(read_status(directory)["state"], "offline")
 
     def test_route_and_eval_commands_report_missing_credentials(self):
         if any(os.environ.get(name) for name in (

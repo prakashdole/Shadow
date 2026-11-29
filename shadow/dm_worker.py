@@ -512,14 +512,16 @@ def listen(directory, account, thread, *, url, profile, headed=False, reply=None
 
     previous = signal.signal(signal.SIGTERM, _handle)
     try:
-        run_worker(page, storage, directory=directory, account=account, thread=str(thread),
-                   reply=reply or live_reply, reconcile_s=reconcile_s, stop_flag=stop_flag,
-                   expected_handle=expected_handle)
+        result = run_worker(page, storage, directory=directory, account=account, thread=str(thread),
+                            reply=reply or live_reply, reconcile_s=reconcile_s, stop_flag=stop_flag,
+                            expected_handle=expected_handle)
     finally:
         signal.signal(signal.SIGTERM, previous)
         page.close()
         storage.close()
-    return 0
+    # 1 restarts under the service. 3 is a wrong signed-in account and must not spin.
+    stop = result.get("stop") if isinstance(result, dict) else None
+    return {"offline": 1, "wrong_account": 3}.get(stop, 0)
 
 
 def supervise(command, directory, *, spawn=None, pause=None):
