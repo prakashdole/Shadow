@@ -605,6 +605,10 @@ def sarvam_reply(spec, system, user):
 
 
 def kiro_reply(spec, system, user):
+    return kiro_result(spec, system, user)["text"]
+
+
+def kiro_result(spec, system, user):
     key = os.environ.get("REPLY_LAB_KIRO_API_KEY", "").strip()
     if not key or any(char.isspace() for char in key):
         raise ProviderFailure("auth")
@@ -646,7 +650,11 @@ def kiro_reply(spec, system, user):
         raise ProviderFailure("provider") from None
     if result.get("stop_reason") == "max_tokens":
         raise ProviderFailure("truncated")
-    return text
+    model = result.get("model")
+    if type(model) is not str or not model.strip():
+        model = None
+    usage = result.get("usage") if type(result.get("usage")) is dict else None
+    return {"text": text, "model": model, "usage": usage}
 
 
 def openai_reply(spec, system, user):
