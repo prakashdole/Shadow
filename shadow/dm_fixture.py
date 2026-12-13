@@ -55,6 +55,14 @@ async function tick() {
   } catch (err) {}
 }
 setInterval(tick, 100);
+// Like Instagram, Send exists only while the composer has text.
+const sendButton = document.getElementById("send");
+const syncSend = () => {
+  sendButton.style.display = document.getElementById("composer").innerText.trim() ? "" : "none";
+};
+document.getElementById("composer").addEventListener("input", syncSend);
+setInterval(syncSend, 50);
+syncSend();
 document.getElementById("send").addEventListener("click", async () => {
   const composer = document.getElementById("composer");
   const text = composer.innerText.trim();

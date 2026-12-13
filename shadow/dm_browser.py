@@ -304,24 +304,33 @@ class AgentPage:
     def compose(self, text):
         self._use_inbox()
         info = self.session.eval(_ARM) or {}
-        if not info.get("composer") or not info.get("send"):
+        if not info.get("composer"):
             return {"ready": False, "reason": "composer_unavailable"}
         if info.get("text"):
             return {"ready": False, "reason": "owner_typing"}
         counted = self.session.eval(_count_js(text)) or {}
         self.session.click('[data-shadow-target="composer"]')
         self.session.insert(text)
-        typed = self.session.eval(
-            "document.querySelector('[data-shadow-target=\"composer\"]')?.innerText.trim() || ''")
-        if typed != text:
+        # Instagram renders Send only once the composer has text.
+        typed = self.session.eval(_ARM) or {}
+        if typed.get("text") != text:
             self.clear_composer()
             return {"ready": False, "reason": "text_not_entered"}
+        if not typed.get("send"):
+            self.clear_composer()
+            return {"ready": False, "reason": "composer_unavailable"}
         return {"ready": True, "pre_copies": int(counted.get("copies") or 0), "origin": info.get("origin")}
 
     def clear_composer(self):
         self._use_inbox()
+        # Instagram's Lexical editor ignores a textContent reset; select-all and delete clears it.
+        if (self.session.eval(_ARM) or {}).get("composer"):
+            self.session.click('[data-shadow-target="composer"]')
+            self.session.run(["press", "Meta+a" if sys.platform == "darwin" else "Control+a"], timeout=15)
+            self.session.run(["press", "Backspace"], timeout=15)
         self.session.eval(
-            "document.querySelectorAll('[contenteditable=\"true\"]').forEach(el => { el.textContent = ''; })")
+            "document.querySelectorAll('[contenteditable=\"true\"]').forEach(el => {"
+            " if (el.innerText.trim()) el.textContent = ''; })")
 
     def click_send(self, text):
         self._use_inbox()
